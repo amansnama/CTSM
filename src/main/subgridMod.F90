@@ -564,7 +564,7 @@ contains
   end function crop_patch_exists
 
   !-----------------------------------------------------------------------
-  function crop_tile_fraction(gi) result(f)
+  function crop_tile_fraction(gi, crop_wt) result(f)
     !
     ! !DESCRIPTION:
     ! Fraction of the crop landunit that is tile-drained in this grid cell.
@@ -574,18 +574,29 @@ contains
     ! wt_cft. The result is in [0,1]. Values within 1e-6 of 0 or 1 are snapped
     ! to those ends so a zero-weight column is not created.
     !
+    ! crop_wt, when present, is the crop fraction to divide by. dyncrop_interp
+    ! passes the current year's landunit weight. Otherwise the surface-file
+    ! weight is used, which is all that exists while the grid is being built.
+    !
     ! !ARGUMENTS:
     real(r8) :: f
     integer, intent(in) :: gi
+    real(r8), intent(in), optional :: crop_wt
     !
     ! !LOCAL VARIABLES:
+    real(r8) :: wt
     real(r8), parameter :: tol = 1.e-6_r8
 
     character(len=*), parameter :: subname = 'crop_tile_fraction'
     !-----------------------------------------------------------------------
 
-    if (wt_lunit(gi, istcrop) > 0._r8) then
-       f = ftile(gi) / wt_lunit(gi, istcrop)
+    if (present(crop_wt)) then
+       wt = crop_wt
+    else
+       wt = wt_lunit(gi, istcrop)
+    end if
+    if (wt > 0._r8) then
+       f = ftile(gi) / wt
     else
        f = 0._r8
     end if
@@ -601,13 +612,23 @@ contains
     ! !DESCRIPTION:
     ! True unless the whole crop landunit is tiled.
     !
+    ! With transient crops and FTILE > 0, always allocate the column. The crop
+    ! area changes by year, so f can move off 1 even if it starts there.
+    !
+    ! !USES:
+    use dynSubgridControlMod, only : get_do_transient_crops
+    !
     logical :: make
     integer, intent(in) :: gi
 
     character(len=*), parameter :: subname = 'crop_make_untiled_column'
     !-----------------------------------------------------------------------
 
-    make = crop_tile_fraction(gi) < 1._r8
+    if (get_do_transient_crops() .and. ftile(gi) > 0._r8) then
+       make = .true.
+    else
+       make = crop_tile_fraction(gi) < 1._r8
+    end if
 
   end function crop_make_untiled_column
 
@@ -617,13 +638,23 @@ contains
     ! !DESCRIPTION:
     ! True when any of the crop landunit is tiled.
     !
+    ! With transient crops and FTILE > 0, always allocate the column. The crop
+    ! area changes by year, so f can move off 0 even if it starts there.
+    !
+    ! !USES:
+    use dynSubgridControlMod, only : get_do_transient_crops
+    !
     logical :: make
     integer, intent(in) :: gi
 
     character(len=*), parameter :: subname = 'crop_make_tiled_column'
     !-----------------------------------------------------------------------
 
-    make = crop_tile_fraction(gi) > 0._r8
+    if (get_do_transient_crops() .and. ftile(gi) > 0._r8) then
+       make = .true.
+    else
+       make = crop_tile_fraction(gi) > 0._r8
+    end if
 
   end function crop_make_tiled_column
 

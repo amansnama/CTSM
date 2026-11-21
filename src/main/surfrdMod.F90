@@ -685,7 +685,6 @@ contains
     use clm_instur      , only : wt_lunit, wt_nat_patch, wt_cft, fert_cft, ftile
     use landunit_varcon , only : istsoil, istcrop
     use surfrdUtilsMod  , only : convert_cft_to_pft
-    use dynSubgridControlMod, only : get_do_transient_crops
     !
     ! !ARGUMENTS:
     implicit none
@@ -797,9 +796,6 @@ contains
        end do
        if (ftile_exceeds_crop .and. masterproc) then
           write(iulog,*) 'FTILE exceeds the crop fraction in one or more grid cells; tiled crop fraction capped at 1'
-       end if
-       if (get_do_transient_crops() .and. any(ftile(begg:endg) > 0._r8)) then
-          call endrun(msg='ERROR: FTILE > 0 is not supported with do_transient_crops'//errMsg(sourcefile, __LINE__))
        end if
        if (masterproc) write(iulog,*) 'Read FTILE as a fraction of the grid cell'
     end if

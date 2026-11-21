@@ -1,8 +1,42 @@
 ===============================================================
-Tag name:  clm5-TileDrain (tiled and untiled crop columns)
+Tag name:  clm5-TileDrain (PCT_CFT and transient crop weights)
 Originator(s):  amansnama
 Date: Mon Nov 16 2026
 Commit: 
+One-line Summary: Add both crop patches into PCT_CFT, and split transient crop weights by FTILE
+
+Purpose of this version:
+------------------------
+
+PCT_CFT was keeping whichever crop patch was visited last, so a split crop
+reported only the tiled weight. The diagnostic now adds the untiled and tiled
+patch weights. It is zeroed first, so the sum is the whole crop.
+
+dyncrop_interp was copying the full CFT weight onto every column of that crop.
+It now uses f = min(1, FTILE / this year's crop fraction): the untiled column
+gets wtcft*(1-f) and the tiled column (300+cft) gets wtcft*f. Fertilizer stays
+the full per-area rate on both patches. ftile is no longer freed at the end of
+initialize1, because this update runs later. FTILE is still the single surface
+file value; it does not change with time.
+
+Where do_transient_crops is on and FTILE > 0, both columns are created for every
+crop even when f is 0 or 1 at the start, so a later year can put weight on
+either column. The startup stop for that combination is removed. Not compiled
+or run.
+
+Files:
+  src/main/subgridWeightsMod.F90   PCT_CFT accumulates both patches
+  src/main/clm_initializeMod.F90   keep ftile
+  src/main/surfrdMod.F90           drop the transient-crop stop
+  src/main/subgridMod.F90          crop_tile_fraction(crop_wt); always allocate both columns
+  src/dyn_subgrid/dyncropFileMod.F90  split the yearly weights
+
+Not tested.
+===============================================================
+Tag name:  clm5-TileDrain (tiled and untiled crop columns)
+Originator(s):  amansnama
+Date: Mon Nov 16 2026
+Commit: fb73877
 One-line Summary: Split each crop into an untiled column and a tiled column using FTILE
 
 Purpose of this version:

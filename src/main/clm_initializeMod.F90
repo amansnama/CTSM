@@ -397,9 +397,10 @@ contains
 
     ! Deallocate surface grid dynamic memory for variables that aren't needed elsewhere.
     ! Some things are kept until the end of initialize2; urban_valid is kept through the
-    ! end of the run for error checking.
+    ! end of the run for error checking. ftile is kept for the whole run so that
+    ! dyncrop_interp can split each year's crop weight by the same grid-cell fraction.
 
-    deallocate (wt_lunit, wt_cft, ftile, wt_glc_mec)
+    deallocate (wt_lunit, wt_cft, wt_glc_mec)
 
     call t_stopf('clm_init1')
 
