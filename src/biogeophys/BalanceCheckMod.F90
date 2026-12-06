@@ -555,7 +555,8 @@ contains
           forc_flood_grc          =>    wateratm2lnd_inst%forc_flood_grc        , & ! Input:  [real(r8) (:)   ]  grid cell-level total grid cell-level runoff from river model
           qflx_snow_drain         =>    waterflux_inst%qflx_snow_drain_col      , & ! Input:  [real(r8) (:)   ]  drainage from snow pack                         
           qflx_surf_col           =>    waterflux_inst%qflx_surf_col            , & ! Input:  [real(r8) (:)   ]  column level surface runoff (mm H2O /s)
-          qflx_surf_grc           =>    waterlnd2atm_inst%qflx_rofliq_qsur_grc  , & ! Input:  [real(r8) (:)   ]  grid cell-level surface runoff (mm H20 /s)
+          qflx_surf_grc           =>    waterlnd2atm_inst%qflx_rofliq_qsur_grc  , & ! Input:  [real(r8) (:)   ]  grid cell-level surface runoff (mm H20 /s); includes tile drainage
+          qflx_tile_col           =>    waterflux_inst%qflx_tile_col            , & ! Input:  [real(r8) (:)   ]  column level tile drainage (mm H2O /s); not in qflx_surf_col or qflx_drain_col
           qflx_qrgwl_col          =>    waterflux_inst%qflx_qrgwl_col           , & ! Input:  [real(r8) (:)   ]  column level qflx_surf at glaciers, wetlands, lakes
           qflx_qrgwl_grc          =>    waterlnd2atm_inst%qflx_rofliq_qgwl_grc  , & ! Input:  [real(r8) (:)   ]  grid cell-level qflx_surf at glaciers, wetlands, lakes
           qflx_drain_col          =>    waterflux_inst%qflx_drain_col           , & ! Input:  [real(r8) (:)   ]  column level sub-surface runoff (mm H2O /s)
@@ -636,6 +637,8 @@ contains
           ! add qflx_drain_perched and qflx_flood
           if (col%active(c)) then
 
+             ! qflx_tile is a separate column outflow (not in qflx_surf_col or qflx_drain_col).
+             ! At the grid cell, tile water is already inside qflx_surf_grc after lnd2atm.
              errh2o_col(c) = endwb_col(c) - begwb_col(c) &
                   - (forc_rain_col(c)        &
                   + forc_snow_col(c)         &
@@ -646,6 +649,7 @@ contains
                   - qflx_surf_col(c)         &
                   - qflx_qrgwl_col(c)        &
                   - qflx_drain_col(c)        &
+                  - qflx_tile_col(c)         &
                   - qflx_drain_perched_col(c) &
                   - qflx_ice_runoff_col(c)   &
                   - qflx_snwcp_discarded_liq_col(c) &
@@ -685,6 +689,7 @@ contains
               write(iulog,*)'qflx_surf                 = ',qflx_surf_col(indexc)*dtime
               write(iulog,*)'qflx_qrgwl                = ',qflx_qrgwl_col(indexc)*dtime
               write(iulog,*)'qflx_drain                = ',qflx_drain_col(indexc)*dtime
+              write(iulog,*)'qflx_tile                 = ',qflx_tile_col(indexc)*dtime
 
               write(iulog,*)'qflx_ice_runoff           = ',qflx_ice_runoff_col(indexc)*dtime
 

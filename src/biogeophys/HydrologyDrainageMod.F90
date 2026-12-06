@@ -115,9 +115,9 @@ contains
          qflx_infl          => waterfluxbulk_inst%qflx_infl_col          , & ! infiltration (mm H2O /s)   
          qflx_qrgwl         => waterfluxbulk_inst%qflx_qrgwl_col         , & ! qflx_surf at glaciers, wetlands, lakes
          qflx_latflow_out   => waterfluxbulk_inst%qflx_latflow_out_col   , & ! lateral subsurface flow
-         qflx_runoff        => waterfluxbulk_inst%qflx_runoff_col        , & ! total runoff (qflx_drain+qflx_surf+qflx_qrgwl) (mm H2O /s)
-         qflx_runoff_u      => waterfluxbulk_inst%qflx_runoff_u_col      , & ! Urban total runoff (qflx_drain+qflx_surf) (mm H2O /s)
-         qflx_runoff_r      => waterfluxbulk_inst%qflx_runoff_r_col      , & ! Rural total runoff (qflx_drain+qflx_surf+qflx_qrgwl) (mm H2O /s)
+         qflx_runoff        => waterfluxbulk_inst%qflx_runoff_col        , & ! total runoff (drain+surf+qrgwl+perched+tile) (mm H2O /s)
+         qflx_runoff_u      => waterfluxbulk_inst%qflx_runoff_u_col      , & ! Urban total runoff (drain+surf+perched+tile) (mm H2O /s)
+         qflx_runoff_r      => waterfluxbulk_inst%qflx_runoff_r_col      , & ! Rural total runoff (drain+surf+qrgwl+perched+tile) (mm H2O /s)
          qflx_ice_runoff_snwcp => waterfluxbulk_inst%qflx_ice_runoff_snwcp_col &  ! solid runoff from snow capping (mm H2O /s)
          )
 
@@ -146,7 +146,7 @@ contains
                  num_urbanc, filter_urbanc,&
                  soilhydrology_inst, soilstate_inst, &
                  waterstatebulk_inst, waterfluxbulk_inst, &
-                 wateratm2lndbulk_inst)
+                 wateratm2lndbulk_inst, temperature_inst)
 
          if (use_hillslope_routing) then
             call HillslopeStreamOutflow(bounds,&

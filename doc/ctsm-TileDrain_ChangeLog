@@ -1,0 +1,483 @@
+===============================================================
+Tag name:  ctsm-TileDrain (tile drain on aquifer / bedrock path)
+Originator(s):  amansnama
+Date: Tue Nov 24 2026
+One-line Summary: Call TileDrainColumn from SubsurfaceLateralFlow so tile drain runs when use_aquifer_layer is false
+
+Purpose of this version:
+------------------------
+
+TD02 and other default CLM5/CTSM setups with use_bedrock and
+lower_boundary_condition = bc_zero_flux never enter Drainage. HydrologyDrainageMod
+takes the PerchedLateralFlow + SubsurfaceLateralFlow path instead. TileDrainColumn
+had only been wired into Drainage (aquifer / water-table BC), so QTILE stayed zero
+even with use_tile_drain, FTILE, and tiled crop columns active.
+
+Port the LateralFlowPowerLaw tile-drain hook from clm5-tileD into CTSM's replacement
+routine SubsurfaceLateralFlow: after drainage updates h2osoi_liq and zwt, call
+TileDrainColumn with nbot = nbedrock(c), zero qflx_tile / qflx_tile_vr in the initial
+set, and pass temperature_inst for the frozen-drain check. HydrologyDrainageMod passes
+temperature_inst into SubsurfaceLateralFlow. qflx_drain still excludes qflx_tile;
+qflx_runoff already adds qflx_tile. PerchedLateralFlow is unchanged (same as clm5-tileD).
+
+Tested. OK!
+
+Files:
+  src/biogeophys/SoilHydrologyMod.F90      SubsurfaceLateralFlow tile drain
+  src/biogeophys/HydrologyDrainageMod.F90  pass temperature_inst
+
+===============================================================
+COPIED FROM clm5-TileDrain
+===============================================================
+Tag name:  clm5-TileDrain (PCT_CFT and transient crop weights)
+Originator(s):  amansnama
+Date: Mon Nov 16 2026
+Commit: 9d520ff
+One-line Summary: Add both crop patches into PCT_CFT, and split transient crop weights by FTILE
+
+Purpose of this version:
+------------------------
+
+PCT_CFT was keeping whichever crop patch was visited last, so a split crop
+reported only the tiled weight. The diagnostic now adds the untiled and tiled
+patch weights. It is zeroed first, so the sum is the whole crop.
+
+dyncrop_interp was copying the full CFT weight onto every column of that crop.
+It now uses f = min(1, FTILE / this year's crop fraction): the untiled column
+gets wtcft*(1-f) and the tiled column (300+cft) gets wtcft*f. Fertilizer stays
+the full per-area rate on both patches. ftile is no longer freed at the end of
+initialize1, because this update runs later. FTILE is still the single surface
+file value; it does not change with time.
+
+Where do_transient_crops is on and FTILE > 0, both columns are created for every
+crop even when f is 0 or 1 at the start, so a later year can put weight on
+either column. The startup stop for that combination is removed. Not compiled
+or run.
+
+Files:
+  src/main/subgridWeightsMod.F90   PCT_CFT accumulates both patches
+  src/main/clm_initializeMod.F90   keep ftile
+  src/main/surfrdMod.F90           drop the transient-crop stop
+  src/main/subgridMod.F90          crop_tile_fraction(crop_wt); always allocate both columns
+  src/dyn_subgrid/dyncropFileMod.F90  split the yearly weights
+
+Not tested.
+===============================================================
+Tag name:  clm5-TileDrain (tiled and untiled crop columns)
+Originator(s):  amansnama
+Date: Mon Nov 16 2026
+Commit: fb73877
+One-line Summary: Split each crop into an untiled column and a tiled column using FTILE
+
+Purpose of this version:
+------------------------
+
+FTILE on the surface dataset is the fraction of the grid cell that is tile-drained
+(0 to 1, not a percent). The tiled share of the crop landunit is
+
+    f = min(1, FTILE / crop fraction of the grid cell)
+
+and each crop's columns are
+
+    untiled   ctype = 2*100 + cft    weight = wt_cft * (1-f)    tile off
+    tiled     ctype = 300 + cft      weight = wt_cft * f        tile on, full strength
+
+A column whose weight is zero is not created (f of 0 or 1). The two weights sum to
+the original wt_cft. Both patches keep the crop type and the full per-area fertilizer
+rate. Natural vegetation is not split and is not drained.
+
+TILE_DRAIN on the surface file is no longer read. tile_drain_everywhere still puts
+the drain on every soil and crop column. do_transient_crops with FTILE > 0 stops at
+startup; the dynamic-crop weight update still assumes one column per crop. pct_cft
+diagnostics still keep one patch per crop. Not compiled or run.
+
+Files:
+  src/main/clm_varsur.F90            ftile(:)
+  src/main/clm_initializeMod.F90     allocate and free ftile
+  src/main/surfrdMod.F90             read FTILE
+  src/main/subgridMod.F90            count one or two columns per crop
+  src/main/initGridCellsMod.F90      build the two columns
+  src/main/initVerticalMod.F90       tile_active from column type 300+cft
+  src/main/column_varcon.F90         300+cft helpers and history metadata
+  src/main/ColumnType.F90            column-type comment
+
+Builds and runs OK.
+
+===============================================================
+Tag name:  clm5-TileDrain (on top of the separate tile and surface nitrate fields)
+Originator(s):  amansnama
+Date: Mon Nov 16 2026
+Commit: 7df9799
+One-line Summary: Take tile-drain nitrate at the bulk column concentration (default); keep the layer scheme as an option
+
+Purpose of this version:
+------------------------
+
+The tile nitrate was taken only from the layers the tile removed water from (at and
+above the drain), at each layer's own dissolved NO3 concentration. CLM has no vertical
+nitrate transport, so nitrate stays where it is made and is used up in the top of the
+soil. In a 1Pt run with a 7 m drain the nitrate at the drain depth was about 1e-19
+gN/m3 (6.8 gN/m3 at 1 cm), so SMIN_NO3_TILE was about 4.6e-22 gN/m2/yr (exactly 0 in
+many months) while QTILE was about 125 mm/yr and SMIN_NO3_SURF was 0.27 gN/m2/yr. The
+tile had no nitrate to remove, whatever its geometry or the fertilizer rate.
+
+tile_no3_scheme selects how the tile picks up nitrate. Default is bulk.
+
+  bulk (default):
+     The tile water carries the bulk dissolved NO3 concentration of the whole soil
+     column, in the same form as nitrate leached with subsurface drainage:
+        smin_no3_leached_vr = disn_conc * qflx_drain * h2osoi_liq / (tot_water * dz)
+        no3_tile            = disn_conc * qflx_tile  * h2osoi_liq / (tot_water * dz)
+     disn_conc = sf_no3 * smin_no3_vr * dz / h2osoi_liq (gN/kg water), tot_water is
+     the liquid water summed over nlevsoi, and qflx_tile is the column total (not
+     qflx_tile_vr). Each layer loses its share in proportion to its liquid water.
+     Summed over the column this is qflx_tile times the column-mean dissolved NO3.
+     The result is zero if qflx_tile is zero (no tile drain), or tot_water is zero.
+
+  layer (previous implementation):
+     no3_tile = disn_conc * qflx_tile_vr / dz. Taken only from the layers the tile
+     removed water from, in proportion to the water removed from each.
+
+  Unchanged for both: the same pool limit (runoff <= smin_no3_vr/dt minus leaching),
+  the same split into SMIN_NO3_TILE and SMIN_NO3_SURF with the cut taken from the
+  tile term first, SMIN_NO3_SURF + SMIN_NO3_TILE = SMIN_NO3_RUNOFF, and
+  Flrl_no3_runoff as the gridcell average of SMIN_NO3_RUNOFF. The tile water flux,
+  QTILE, QDRAI and all hydrology are unchanged.
+
+Summary of changes:
+-------------------
+
+Science changes:
+  - New default: tile_no3_scheme = 'bulk'. Runs that use tile drainage with
+    use_nitrif_denitrif and use_vertsoilc get a larger SMIN_NO3_TILE and
+    SMIN_NO3_RUNOFF, and so a smaller nitrate pool and a larger nitrate flux to the
+    river model, than with the previous code.
+  - 'layer' reproduces the previous tile nitrate. It is bit-for-bit with the
+    previous code, because only the one expression for no3_tile differs.
+  - Without use_tile_drain qflx_tile is zero, so there is no change for either value.
+  - With bulk, a layer can lose tile nitrate even if the tile removed no water
+    from it. SMIN_NO3_TILE_vr is therefore no longer a map of where the tile took
+    its water. The pool limit still keeps every layer non-negative.
+
+Software changes:
+  - SoilBiogeochemNLeachingMod: reads qflx_tile_col (column total) as well as
+    qflx_tile_vr_col. New local tile_no3_bulk set from tile_no3_scheme; no3_tile
+    follows the chosen scheme. Uses tile_no3_scheme from clm_varctl.
+  - clm_varctl: new tile_no3_scheme (character(len=16), default 'bulk').
+  - controlMod: new namelist item in clm_inparm, converted to lower case, checked
+    (must be bulk or layer), broadcast, and printed in the log when use_tile_drain
+    is true.
+  - CLMBuildNamelist.pm: adds the default whenever use_tile_drain is true.
+  - namelist_definition_clm4_5.xml (new entry, valid values bulk,layer, and the
+    QTILE entry no longer says the nitrate is taken only from the drained layers),
+    namelist_defaults_clm4_5.xml (bulk).
+
+Changes to User Interface:
+  New namelist item (group clm_inparm), used only if use_tile_drain = .true. and
+  use_nitrif_denitrif and use_vertsoilc are on:
+     tile_no3_scheme = 'bulk'    (or 'layer' for the previous behaviour)
+  A case built before this change has to be rebuilt and have preview_namelists run
+  again for the item to reach its namelist. To repeat an earlier run, add
+     tile_no3_scheme = 'layer'
+  to user_nl_clm.
+
+Testing: The XML files parse and CLMBuildNamelist.pm passes perl -c. Builds and runs.
+
+Known limits:
+  - bulk makes up for the lack of vertical nitrate transport; it does not add it.
+    The physically consistent fix is to move dissolved NO3 down with the water flux.
+  - bulk uses the whole column up to nlevsoi, not only the soil above the drain.
+  - No change for the non-vertically-resolved branch (use_vertsoilc = .false.),
+    which still sets the tile and surface nitrate to zero.
+
+===============================================================
+===============================================================
+Tag name:  clm5-TileDrain
+Originator(s):  amansnama
+Date: Fri Nov 13 2026
+Commit: 8b50efd548cc874bfcd79c16d9efd09f74d0b04e
+One-line Summary: Write tile-drain and surface-runoff nitrate to their own history fields
+
+Purpose of this version:
+------------------------
+
+The nitrate carried by tile drainage was only recorded inside SMIN_NO3_RUNOFF, added
+to the surface-runoff term. It is now also stored on its own, without changing the
+runoff flux or the nitrate sent to the river model.
+
+  SMIN_NO3_LEACHED  follows QDRAI. Tile water is not in it.
+  SMIN_NO3_RUNOFF   is surface runoff (QOVER, top 5 cm) plus the tile term.
+  SMIN_NO3_SURF     is the surface-runoff part of SMIN_NO3_RUNOFF (no3_runoff_surf
+                    after the pool limit).
+  SMIN_NO3_TILE     is the tile part of SMIN_NO3_RUNOFF. If the pool limit cuts
+                    the sum, the cut is taken from the tile term first.
+  SMIN_NO3_SURF + SMIN_NO3_TILE = SMIN_NO3_RUNOFF. Flrl_no3_runoff is still the
+  gridcell average of SMIN_NO3_RUNOFF.
+
+Both new fields are on the primary history tape when use_nitrif_denitrif is true
+(gN/m^2/s). The _vr fields are registered but inactive. They are not new
+nitrogen-balance terms.
+
+Software changes:
+  SoilBiogeochemNitrogenFluxType: smin_no3_tile_vr_col, smin_no3_tile_col,
+  smin_no3_surf_vr_col, smin_no3_surf_col.
+  SoilBiogeochemNLeachingMod: both parts are saved after the runoff pool limit.
+
+Testing: Builds and runs at 1Pt. All previous tests were also in 1Pt mode.
+
+===============================================================
+===============================================================
+Tag name:  clm5-TileDrain (on top of the linear tile-drain implementation)
+Originator(s):  amansnama
+Date: Thu Nov 12 13:57:12 MST 2026
+Commit: baace16c88b13020c4e918056c78f78a2adc1f37
+One-line Summary: Add the Hooghoudt tile drain as a namelist toggle beside the linear scheme
+
+Purpose of this version:
+------------------------
+
+tile_drain_scheme selects the discharge equation. Default is set to hooghoudt.
+
+  linear (default):
+     q = tile_drain_rate * h
+
+  hooghoudt (Hooghoudt 1940; Ritzema 1994; Valayamkunnath et al. 2022, WRR,
+  doi:10.1029/2021WR031242, main-text eq. 1 and Supporting Information S2.6):
+     q = (8*K*de*h + 4*K*h^2) / L^2
+     h  = height of the water table above the drain (m)
+     L  = tile_drain_spacing (m)
+     K  = thickness-weighted hksat (mm/s) of the saturated soil between the water
+          table and the impermeable depth
+     de = equivalent depth (m) that replaces the actual depth D from the drain down
+          to the impermeable layer, to account for convergence head loss at the pipe
+
+  Equivalent depth (Ritzema 1994, SI eq. 25; r = tile_drain_radius):
+     x = 2*pi*D/L
+     F = pi^2/(4x) + ln(x/(2*pi))                         if x <= 0.5
+       = sum_{n odd} 4*exp(-2*n*x) / (n*(1-exp(-2*n*x)))  if x > 0.5
+     de = (pi*L/8) / (ln(L/(pi*r)) + F), then limited to 0 <= de <= D
+     D = 0 (drain at the impermeable layer) gives de = 0, so only the 4*K*h^2/L^2 term.
+
+  D is min(tile_drain_imperv_depth, bottom of the hydrologically active column)
+  minus the drain depth, and is not allowed to be negative. The default impermeable
+  depth is 8.5 m, the CLM5 soil column depth, so a 1.2 m drain sits
+  7.3 m above it. Soil below 8.5 m does not enter K or D. Defaults for spacing (30 m,
+  the loam row) and radius (0.07 m) are Table S4 of the same paper. That table also
+  lists spacing by texture (10 m clay to 60 m sand); spacing is a single namelist
+  value here, not a texture lookup.
+
+  Water removal, the water-table update, the frozen-drain check, the runoff routing,
+  and the nitrate runoff are the same as the linear scheme. Only the requested
+  volume changes. Noah-MP instead strips water above field capacity from the top of
+  the column. That is not used here: CLM already has a water table, and the tile
+  nitrate has to come from the layers the drain actually empties. qflx_tile is still
+  the water actually removed divided by the timestep, so a Hooghoudt request larger
+  than the drainable water is cut back by the specific-yield and watmin limits.
+
+Summary of changes:
+-------------------
+
+Science changes:
+  - New scheme hooghoudt, off unless tile_drain_scheme = 'hooghoudt'.
+  - linear is bit-for-bit with the previous tile-drain code.
+
+Software changes:
+  - SoilHydrologyMod: TileDrainColumn branches on tile_drain_scheme. New private
+    HooghoudtEquivDepth. K is summed from hksat over the saturated thickness between
+    zwt and the impermeable depth.
+  - clm_varctl, controlMod: new namelist items, broadcast, checked (scheme must be
+    linear or hooghoudt; for hooghoudt, spacing, radius and impervious depth must be
+    positive and spacing > pi*radius), and printed in the log.
+  - initVerticalMod: tile_drain_rate >= 0 is required only for the linear scheme.
+    tile_drain_depth > 0 is still required for both.
+  - CLMBuildNamelist.pm, namelist_definition_clm4_5.xml, namelist_defaults_clm4_5.xml.
+
+Changes to User Interface:
+  New namelist items (group clm_inparm), used only if use_tile_drain = .true.:
+     tile_drain_scheme       = 'linear'   (or 'hooghoudt')
+     tile_drain_spacing      = 30.    (m)     Hooghoudt only
+     tile_drain_radius       = 0.07   (m)     Hooghoudt only
+     tile_drain_imperv_depth = 8.5    (m)     Hooghoudt only; depth from the surface
+  tile_drain_rate is now used only when tile_drain_scheme = 'linear'.
+  Example:
+     use_tile_drain = .true.
+     tile_drain_scheme = 'hooghoudt'
+     tile_drain_depth = 1.2
+     tile_drain_spacing = 20.
+     tile_drain_radius = 0.07
+     tile_drain_imperv_depth = 8.5
+
+Known limits:
+  - One spacing, radius and impervious depth for every drained column. Table S4 of
+    Valayamkunnath et al. (2022) varies spacing with soil texture; set the namelist
+    for the soil of the run.
+  - K is CLM hksat. There is no extra lateral-conductivity multiplier.
+  - No tile flow when the layer that contains the drain is frozen (unchanged).
+
+Testing:
+--------
+
+  perl -c bld/CLMBuildNamelist.pm: OK.
+  The model builds and runs.
+
+===============================================================
+===============================================================
+Tag name:  clm5-TileDrain (on top of 9d390bf78, release-clm5.0.34 + clm5mosartN modifications)
+Originator(s):  amansnama
+Date: Wed Nov 11 23:06:55 MST 2026
+Commit: 8146e772a79e2381a03d08565d0c7aad36c22ae2
+One-line Summary: Add a column-level linear tile drain that leaves as a separate flux, routed to MOSART as surface runoff, with its nitrate going to nitrate runoff
+
+Purpose of this version:
+------------------------
+
+Add tile drainage to CLM as a column flux, qflx_tile (mm H2O/s). Water is removed from the soil
+column in the subsurface drainage routines, and then leaves the land as SURFACE runoff:
+
+  - qflx_tile is a separate flux. It is NOT part of qflx_drain (still qflx_rsub_sat + rsub_top)
+    and NOT added to qflx_surf_col.
+  - total runoff: qflx_runoff = qflx_drain + qflx_surf + qflx_h2osfc_surf + qflx_qrgwl
+                                + qflx_drain_perched + qflx_tile
+  - coupler: qflx_rofliq_qsur_grc is the gridcell average of (qflx_surf + qflx_tile) and is sent
+    as Flrl_rofsur, so MOSART treats the tile water as surface input. Flrl_rofsub (from
+    qflx_drain) does not contain it.
+  - BalanceCheck subtracts qflx_tile (it is not in qflx_surf, qflx_h2osfc_surf or qflx_drain).
+  - Nitrate: the nitrate carried by the tile water is added to smin_no3_runoff_vr (exported as
+    Flrl_no3_runoff), taken only from the layers the tile removed water from, weighted by the
+    water removed from each layer. smin_no3_leached_vr is unchanged from release-clm5.0.34.
+  - qflx_tile is kept separate from qflx_surf_col on purpose: the existing surface nitrate loss
+    uses qflx_surf with a 5 cm mixing depth and would otherwise take the tile nitrate from the
+    top 5 cm instead of the drained layers.
+
+The tile drain is done in both subsurface drainage paths, in the same column loop as the
+baseflow and after rsub_top has updated h2osoi_liq and zwt:
+  - SoilHydrologyMod:Drainage            (TOPMODEL baseflow; lower_boundary_condition = bc_waterTable/bc_aquifer)
+  - SoilHydrologyMod:LateralFlowPowerLaw (default CLM5 and use_bedrock; lower_boundary_condition = bc_zero_flux)
+Both call one shared routine, TileDrainColumn.
+
+CTSM Master Tag This Corresponds To: N/A (branch clm5-TileDrain of release-clm5.0.34)
+
+Summary of changes:
+-------------------
+
+Issues fixed (include CTSM Issue #): None
+
+Science changes since: 9d390bf78
+  Linear tile drain, off by default (use_tile_drain = .false.):
+     qflx_tile = tile_rate * (tile_depth - zwt)  when zwt is above the drain (mm H2O/s)
+  - Water is removed from the saturated layers between the water table and the drain, starting
+    at the layer containing the drain and working upward. Each layer gives up no more than
+    h2osoi_liq - watmin, and no more than s_y*(saturated thickness above the drain). qflx_tile
+    is the water actually removed divided by dtime, so the watmin fixers (which adjust rsub_top
+    or qflx_rsub_sat only) never refill a layer the tile emptied and no water is created.
+  - zwt is deepened by (water removed)/s_y, with the same analytical specific yield used by
+    the TOPMODEL / power-law baseflow blocks, so baseflow does not stay high on top of the
+    tile flux. The s_y cap above also keeps zwt from going below the drain. jwt is recomputed.
+  - No tile flow if the layer containing the drain is frozen (t_soisno <= tfrz).
+  - The drain can be no deeper than the deepest layer water can leave from: nlevsoi in Drainage,
+    nbedrock(c) in LateralFlowPowerLaw.
+  - Tile drains are only placed on natural vegetation (istsoil) and crop (istcrop) columns.
+    Wetland and land ice columns recompute qflx_qrgwl from their own water balance after
+    Drainage, which would count the water the tile had already removed a second time.
+  - Tile water leaves as surface runoff (see above), and tile nitrate leaves as nitrate runoff
+    (use_nitrif_denitrif and use_vertsoilc): smin_no3_runoff_vr gets disn_conc*qflx_tile_vr(c,j)/dz
+    in addition to the existing surface-runoff term, before its existing limits. Identical to
+    the previous code when use_tile_drain is off.
+
+Software changes since: 9d390bf78
+  - SoilHydrologyMod: new private TileDrainColumn (shared by Drainage and LateralFlowPowerLaw);
+    both routines zero qflx_tile/qflx_tile_vr in their initial set. qflx_drain is unchanged.
+  - LateralFlowPowerLaw gets a new trailing argument, temperature_inst (frozen check); the one
+    call in HydrologyDrainageMod is updated.
+  - HydrologyDrainageMod: "+ qflx_tile(c)" added to the qflx_runoff sum.
+  - lnd2atmMod: qflx_rofliq_qsur_grc now averages qflx_surf_col + qflx_tile_col (new local
+    qflx_surf_tile_col; the tile term is only added on active columns).
+  - BalanceCheckMod: qflx_tile subtracted in both water-balance sums (default and Fan groundwater
+    schemes) and printed in the error diagnostics.
+  - WaterfluxType: new qflx_tile_col (col) and qflx_tile_vr_col (col,1:nlevsoi); both zeroed in
+    InitCold; qflx_tile_col written to history as QTILE (mm/s, same hist_addfld1d pattern as
+    QDRAI). qflx_tile_vr_col is not on history and not on restart (set every step in the
+    drainage routines before the nitrate leaching uses it).
+  - ColumnType: new col%tile_active (logical), col%tile_depth (m), col%tile_rate (mm/s per m of head).
+  - initVerticalMod: when use_tile_drain, read gridcell TILE_DRAIN from the surface dataset
+    (> 0.5 = tile drain present, same way GW_ratio/USGS_mean is read) and set the column
+    fields above on istsoil/istcrop columns. Aborts if TILE_DRAIN is missing from the
+    surface dataset, or if tile_drain_depth <= 0 or tile_drain_rate < 0. If
+    tile_drain_everywhere = .true., TILE_DRAIN is not read and every istsoil/istcrop column
+    gets a tile drain (testing shortcut, e.g. single point); a log line says so.
+  - clm_varctl, controlMod: new namelist items in clm_inparm, read and broadcast like irrigate,
+    and printed in the log when use_tile_drain is on.
+  - SoilBiogeochemNLeachingMod: reads qflx_tile_vr_col and adds the tile nitrate to
+    smin_no3_runoff_vr (see above).
+  - CLMBuildNamelist.pm: new setup_logic_tile_drain; namelist_definition_clm4_5.xml and
+    namelist_defaults_clm4_5.xml: new entries.
+
+Changes to User Interface since: 9d390bf78
+  New namelist items (group clm_inparm):
+     use_tile_drain    = .false. (default)  turn tile drainage on
+     tile_drain_everywhere = .false. (default)  if .true., ignore TILE_DRAIN on the surface
+                                       dataset and drain every soil and crop column (testing
+                                       only; leave .false. for production so that a missing
+                                       TILE_DRAIN aborts the run)
+     tile_drain_depth  = 1.0     (m)        depth of the drain below the surface
+     tile_drain_rate   = 5.0e-5  (mm H2O/s per m of water table above the drain)
+  tile_drain_depth and tile_drain_rate are placeholder defaults and should be set for the study.
+  New surface dataset variable (gridcell): TILE_DRAIN, required only when use_tile_drain = .true.
+  and tile_drain_everywhere = .false.
+  New history field: QTILE (mm/s). It is separate from QDRAI and QOVER, is a term of total runoff
+  (QRUNOFF), and is part of the surface runoff sent to the river model.
+
+Known limits:
+  - Tile nitrate runoff is only computed in the use_nitrif_denitrif + use_vertsoilc branch
+    (the only branch that computes smin_no3_runoff_vr). Without use_vertsoilc, or with
+    use_nitrif_denitrif off, tile water leaves but takes no nitrate.
+  - Linear drain only (no Hooghoudt).
+
+Testing:
+--------
+
+ BUILT and RAN.
+
+  build-namelist tests:  not run
+
+  unit-tests (components/clm/src):  not run
+
+  regular tests: not run
+     To do: build, then (1) use_tile_drain = .false. should be bit-for-bit with 9d390bf78;
+     (2) use_tile_drain = .true. with a TILE_DRAIN surface dataset, once with
+     bc_aquifer/bc_waterTable and once with the CLM5 default, checking BalanceCheck (water and N),
+     that Flrl_rofsub is unchanged by the tile, that Flrl_rofsur increases by the area-weighted
+     QTILE, and that Flrl_no3_runoff (not Flrl_no3_leached) picks up the tile nitrate.
+
+Summary of Answer changes:
+-------------------------
+
+Changes answers relative to baseline (9d390bf78): expected bit-for-bit with use_tile_drain = .false.
+(default); answers change where TILE_DRAIN is set and use_tile_drain = .true.
+
+Detailed list of changes:
+------------------------
+
+Externals being used: No updates
+
+Pull Requests that document the changes (include PR ids): None
+
+List of files changed (git status against 9d390bf78):
+
+ M bld/CLMBuildNamelist.pm
+ M bld/namelist_files/namelist_defaults_clm4_5.xml
+ M bld/namelist_files/namelist_definition_clm4_5.xml
+ M src/biogeophys/BalanceCheckMod.F90
+ M src/biogeophys/HydrologyDrainageMod.F90
+ M src/biogeophys/SoilHydrologyMod.F90
+ M src/biogeophys/WaterfluxType.F90
+ M src/main/ColumnType.F90
+ M src/main/clm_varctl.F90
+ M src/main/controlMod.F90
+ M src/main/initVerticalMod.F90
+ M src/main/lnd2atmMod.F90
+ M src/soilbiogeochem/SoilBiogeochemNLeachingMod.F90
+?? doc/clm5-TileDrain_ChangeLog  (new file)
+
+===============================================================
+===============================================================

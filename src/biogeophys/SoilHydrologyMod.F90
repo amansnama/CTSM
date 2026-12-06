@@ -2334,7 +2334,8 @@ contains
    subroutine SubsurfaceLateralFlow(bounds,  & 
         num_hydrologyc, filter_hydrologyc,  &
         num_urbanc, filter_urbanc,soilhydrology_inst, soilstate_inst, &
-        waterstatebulk_inst, waterfluxbulk_inst, wateratm2lndbulk_inst)
+        waterstatebulk_inst, waterfluxbulk_inst, wateratm2lndbulk_inst, &
+        temperature_inst)
      !
      ! !DESCRIPTION:
      ! Calculate subsurface drainage
@@ -2342,7 +2343,7 @@ contains
      ! !USES:
      use clm_time_manager , only : get_step_size
      use clm_varpar       , only : nlevsoi, nlevgrnd, nlayer, nlayert
-     use clm_varctl       , only : nhillslope
+     use clm_varctl       , only : nhillslope, use_tile_drain
      use clm_varcon       , only : pondmx, watmin,rpi, secspday
      use column_varcon    , only : icol_road_perv
      use abortutils       , only : endrun
@@ -2357,6 +2358,7 @@ contains
      integer                  , intent(in)    :: num_urbanc           ! number of column urban points in column filter
      integer                  , intent(in)    :: filter_urbanc(:)     ! column filter for urban points
      integer                  , intent(in)    :: filter_hydrologyc(:) ! column filter for soil points
+     type(temperature_type)   , intent(in)    :: temperature_inst     ! used for the tile drain frozen check
      type(soilstate_type)     , intent(in)    :: soilstate_inst
      type(wateratm2lndbulk_type)       , intent(in)    :: wateratm2lndbulk_inst
      type(soilhydrology_type) , intent(inout) :: soilhydrology_inst
@@ -2428,7 +2430,9 @@ contains
           
           qflx_snwcp_liq     =>    waterfluxbulk_inst%qflx_snwcp_liq_col     , & ! Output: [real(r8) (:)   ] excess rainfall due to snow capping (mm H2O /s) [+]
           qflx_ice_runoff_xs =>    waterfluxbulk_inst%qflx_ice_runoff_xs_col , & ! Output: [real(r8) (:)   ] solid runoff from excess ice in soil (mm H2O /s) [+]
-          qflx_drain         =>    waterfluxbulk_inst%qflx_drain_col         , & ! Output: [real(r8) (:)   ] sub-surface runoff (mm H2O /s)                    
+          qflx_drain         =>    waterfluxbulk_inst%qflx_drain_col         , & ! Output: [real(r8) (:)   ] sub-surface runoff (mm H2O /s); does not include qflx_tile
+          qflx_tile          =>    waterfluxbulk_inst%qflx_tile_col          , & ! Output: [real(r8) (:)   ] tile drainage, separate flux leaving as surface runoff (mm H2O /s)
+          qflx_tile_vr       =>    waterfluxbulk_inst%qflx_tile_vr_col       , & ! Output: [real(r8) (:,:) ] tile drainage removed from each layer (mm H2O /s)
           qflx_qrgwl         =>    waterfluxbulk_inst%qflx_qrgwl_col         , & ! Output: [real(r8) (:)   ] qflx_surf at glaciers, wetlands, lakes (mm H2O /s)
           qflx_rsub_sat      =>    waterfluxbulk_inst%qflx_rsub_sat_col      , & ! Output: [real(r8) (:)   ] soil saturation excess [mm h2o/s]                 
           h2osoi_liq         =>    waterstatebulk_inst%h2osoi_liq_col        , & ! Output: [real(r8) (:,:) ] liquid water (kg/m2)                            
@@ -2459,6 +2463,8 @@ contains
           qflx_drain(c)    = 0._r8 
           qflx_rsub_sat(c) = 0._r8
           drainage(c)      = 0._r8
+          qflx_tile(c)     = 0._r8
+          qflx_tile_vr(c,1:nlevsoi) = 0._r8
           qflx_latflow_in(c) = 0._r8
           qflx_latflow_out(c) = 0._r8
           qflx_net_latflow(c) = 0._r8
@@ -2753,6 +2759,16 @@ contains
           
           zwt(c) = max(0.0_r8,zwt(c))
           zwt(c) = min(80._r8,zwt(c))
+
+          ! Tile drain (see TileDrainColumn). Done after drainage has updated h2osoi_liq and zwt.
+          ! Water can only leave from layers down to bedrock, as for the baseflow above.
+          ! qflx_tile is NOT added to qflx_drain: it is a separate flux that leaves as surface
+          ! runoff (total runoff, Flrl_rofsur, and the nitrate runoff loss).
+          if (use_tile_drain) then
+             call TileDrainColumn(c, nbedrock(c), dtime, soilstate_inst, temperature_inst, &
+                  soilhydrology_inst, waterstatebulk_inst, waterfluxbulk_inst, jwt(c))
+          end if
+
        end do
 
        !  excessive water above saturation added to the above unsaturated layer like a bucket
@@ -2844,7 +2860,8 @@ contains
        do fc = 1, num_hydrologyc
           c = filter_hydrologyc(fc)
 
-          ! Sub-surface runoff and drainage
+          ! Sub-surface runoff and drainage. Tile drainage (qflx_tile) is NOT part of
+          ! qflx_drain: it is a separate flux that leaves as surface runoff.
           qflx_drain(c) = qflx_rsub_sat(c) + drainage(c)
 
           ! Set imbalance for snow capping
